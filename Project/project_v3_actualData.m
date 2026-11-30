@@ -6,11 +6,11 @@ global imu_acc
 global gnss_accuracy
 global gnss_vel_acc
 
-nonlinear_error = 0.0025 * 9.81;
-cross_axis_error = 0.025 * 9.81; 
+nonlinear_error = 0.001;
+cross_axis_error = 0.02; 
 imu_acc = sqrt(nonlinear_error^2 + cross_axis_error^2);
-gnss_accuracy = 1.5;
-gnss_vel_acc  = 0.15;
+gnss_accuracy = 2.5;
+gnss_vel_acc  = 0.05;
 
 tf = 60;
 delta_t = 0.1;
@@ -21,15 +21,28 @@ ground_truth_data = table2array(readtable("groundtruth.csv"));
 imu_data = table2array(readtable('px4_sensor_combined_0.csv'));
 gps_data = table2array(readtable('px4_sensor_gps_0.csv'));
 
+times_imu = imu_data(:,1) ./ 1e6;
+times_gps = gps_data(:,1) ./ 1e6;
 
+% new_ground_truth = zeros(size(times_imu,1),size(ground_truth_data,2));
+% for i = 1:size(times_imu,1)
+%     index = find(ground_truth_data == times_imu(i));
+%     if ~isempty(index)
+%         new_ground_truth(i,:) = ground_truth_data(index,:); 
+%     end
+% end
 
-tf = ground_truth_data(end,1);
-delta_t = ground_truth_data(2,1) - ground_truth_data(1,1);
+new_ground_truth = interp1(ground_truth_data(:, 1), ground_truth_data, times_imu, 'linear');
+
+% ground_truth_data = new_ground_truth;
+
+tf = new_ground_truth(end,1);
+delta_t = new_ground_truth(2,1) - new_ground_truth(1,1);
 
 % Data conversion
-lat = ground_truth_data(:,2);
-long = ground_truth_data(:,3);
-alt = ground_truth_data(:,4);
+lat = new_ground_truth(:,2);
+long = new_ground_truth(:,3);
+alt = new_ground_truth(:,4);
 [x,y,z] = latToX(lat, long, alt);
 
 true_pos = [x,y,z];
@@ -42,39 +55,63 @@ alt = gps_data(:,5);
 gps_pos = [x,y,z];
 gps_vel = gps_data(:,18:20);
 
+gps_pos = gps_pos + randn(size(gps_pos,1),3) .* gnss_accuracy;
+gps_vel = gps_vel + randn(size(gps_vel,1),3) .* gnss_vel_acc;
+
+a = imu_data(:,7:9);
+r = new_ground_truth(:,8);
+p = new_ground_truth(:,9);
+y = new_ground_truth(:,10);
+
+[a1,a2,a3] = accToNED(a,r,p,y);
+
+% Data conversion
+lat = ground_truth_data(:,2);
+long = ground_truth_data(:,3);
+alt = ground_truth_data(:,4);
+[x,y,z] = latToX(lat, long, alt);
+
+true_pos_original = [x,y,z];
+
+
+
 
 figure;
 hold on;
+% plot3(true_pos_original(:,1), true_pos_original(:,2), true_pos_original(:,3));
 plot3(true_pos(:,1), true_pos(:,2), true_pos(:,3));
 plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
 view(3);
 
-%%
-
-gps_vel = data(:,8:10);
-
-
-a = 1;
-
-u = a;
+u = [a1, a2, a3];
 
 P0 = diag([gnss_accuracy^2, gnss_accuracy^2, gnss_accuracy^2, gnss_vel_acc^2, gnss_vel_acc^2, gnss_vel_acc^2]);
 R = P0;
 % Q = diag([gnss_vel_acc^2, gnss_vel_acc^2, gnss_vel_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
 Q = diag([imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
 
-mu_hat = zeros(size(data,1),6);
+mu_hat = zeros(size(times_imu,1),6);
 mu_hat(1,1:3) = true_pos(1,:);
 mu_hat(1,4:6) = gps_vel(1,:);
 
-P_hat = zeros(6,6,size(data,1));
+P_hat = zeros(6,6,size(times_imu,1));
 P_hat(:,:,1) = P0;
 
 
 % Run EKF
-for i = 2:size(data,1)
+gps_index = 1;
+for i = 2:size(times_imu,1)
+    delta_t = times_imu(i) - times_imu(i-1);
     [mu_bar, P_bar] = ekf_predict(mu_hat(i-1,:), u(i,:), P_hat(:,:,i-1), Q, delta_t);
-    [mu_hat(i,:), P_hat(:,:,i)] = ekf_update(mu_bar, [gps_pos(i,:), gps_vel(i,:)], P_bar, R);
+    
+    if gps_index <= 47 && times_gps(gps_index) <= times_imu(i)
+        [mu_hat(i,:), P_hat(:,:,i)] = ekf_update(mu_bar, [gps_pos(gps_index,:), gps_vel(gps_index,:)], P_bar, R);
+        gps_index = gps_index + 1;
+    else
+        mu_hat(i,:) = mu_bar;
+        P_hat(:,:,i) = P_bar;
+    end
+
 
 end
 
@@ -92,17 +129,17 @@ view(3);
 % Error calculation
 val = 0;
 val2 = 0;
-for i = 1:size(data,1)
-    val = val + sqrt( (true_pos(i,1) - gps_pos(i,1))^2 + (true_pos(i,2) - gps_pos(i,2))^2 + (true_pos(i,3) - gps_pos(i,3))^2 );
+for i = 1:size(times_imu,1)
     val2 = val2 + sqrt( (true_pos(i,1) - mu_hat(i,1))^2 + (true_pos(i,2) - mu_hat(i,2))^2 + (true_pos(i,3) - mu_hat(i,3))^2 );
-
-    % val = val + (norm(true_pos(i,:)).^2 - (gps_pos(i,:)).^2);
-    % val2 = val2 + (norm(true_pos(i,:)).^2 - (mu_hat(i,1:3)).^2);
 end
 
-fprintf('GPS mean error: %.2f\n', val/(size(data,1)));
-fprintf('Kalman mean error: %.2f\n', val2/(size(data,1)));
-fprintf('Error reduced by: %.2f%%\n', 100 * (val/(size(data,1))) / (val2/(size(data,1))));
+for i = 1:size(times_gps,1)
+    val = val + sqrt( (true_pos(i,1) - gps_pos(i,1))^2 + (true_pos(i,2) - gps_pos(i,2))^2 + (true_pos(i,3) - gps_pos(i,3))^2 );
+end
+
+fprintf('GPS mean error: %.2f\n', val/(size(times_gps,1)));
+fprintf('Kalman mean error: %.2f\n', val2/(size(times_imu,1)));
+fprintf('Error reduced by: %.2f%%\n', 100 * (val/(size(times_gps,1))) / (val2/(size(times_imu,1))));
 
 
 
@@ -155,7 +192,7 @@ end
 
 
 
-function [x,y,z] = latToX(lat,long,alt)
+function [n,e,d] = latToX(lat,long,alt)
     a = 6378137;
     e2 = 0.00669437999014;
     x = zeros(size(lat,1),1);
@@ -178,15 +215,23 @@ function [x,y,z] = latToX(lat,long,alt)
     y(1) = 0;
     z(1) = 0;
 
+    lat0 = lat(1);
+    long0 = long(1);
+    alt0 = alt(1);
+
     
-    x = -sin(lat.*pi./180) .* cos(long.*pi./180) .* x - sin(lat.*pi./180) .* sin(long.*pi./180) .* y + cos(lat.*pi./180) .* z;
-    y = -sin(long.*pi./180) .* x + cos(long.*pi./180) .* y;
-    z = -cos(lat.*pi./180) .* cos(long.*pi./180) .* x - cos(lat.*pi./180) .* sin(long.*pi./180) .* y - sin(lat.*pi./180) .* z;
+    n = -sin(lat0.*pi./180) .* cos(long0.*pi./180) .* x - sin(lat0.*pi./180) .* sin(long0.*pi./180) .* y + cos(lat0.*pi./180) .* z;
+    e = -sin(long0.*pi./180) .* x + cos(long0.*pi./180) .* y;
+    d = -cos(lat0.*pi./180) .* cos(long0.*pi./180) .* x - cos(lat0.*pi./180) .* sin(long0.*pi./180) .* y - sin(lat0.*pi./180) .* z;
 
 
 end
 
-function [a_n, a_e, a_d] = accToNED(a1,a2,a3,r,p,y)
+function [a_n, a_e, a_d] = accToNED(a,r,p,y)
+    a1 = a(:,1);
+    a2 = a(:,2);
+    a3 = a(:,3);
+
     a_n = cos(p.*pi./180) .* cos(y.*pi./180) .* a1 + ...
           (sin(r.*pi./180).*sin(p.*pi./180).*cos(y.*pi./180) - cos(r.*pi./180).*sin(y.*pi./180)) .* a2 + ...
           (cos(r.*pi./180).*sin(p.*pi./180).*cos(y.*pi./180) + sin(r.*pi./180).*sin(y.*pi./180)) .* a3;
@@ -195,5 +240,5 @@ function [a_n, a_e, a_d] = accToNED(a1,a2,a3,r,p,y)
           (sin(r.*pi./180).*sin(p.*pi./180).*sin(y.*pi./180) + cos(r.*pi./180).*cos(y.*pi./180)) .* a2 + ...
           (cos(r.*pi./180).*sin(p.*pi./180).*sin(y.*pi./180) - sin(r.*pi./180).*cos(y.*pi./180)) .* a3;
 
-    a_d = -sin(p.*pi./180) .* a1 + sin(r.*pi./180).*cos(p.*pi./180) .* a2 + cos(r.*pi./180).*cos(p.*pi./180) .* a3 + 9.81;∫
+    a_d = -sin(p.*pi./180) .* a1 + sin(r.*pi./180).*cos(p.*pi./180) .* a2 + cos(r.*pi./180).*cos(p.*pi./180) .* a3 + 9.81;
 end
