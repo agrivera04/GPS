@@ -60,6 +60,22 @@ plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
 plot3(x_hat(:,1), x_hat(:,2), x_hat(:,3), '.', 'Color', 'g');
 view(3);
 
+rmse_gps = sqrt( sum(sum((true_pos(:,:) - gps_pos(:,:)).^2)) / (size(data,1)*3) );
+rmse = sqrt( sum(sum((true_pos(:,:) - x_hat(:,:)).^2)) / (size(data,1)*3) );
+
+
+val = 0;
+val2 = 0;
+
+% Error calculation
+for i = 1:size(data,1)
+    val = val + (norm(true_pos(i,:))^2 - norm(gps_pos(i,:)))^2;
+    val2 = val2 + (norm(true_pos(i,:))^2 - norm(x_hat(i,:)))^2;
+end
+
+disp(sqrt(val/(3*size(data,1))));
+disp(sqrt(val2/(3*size(data,1))));
+
 
 
 
