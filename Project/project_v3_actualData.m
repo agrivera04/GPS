@@ -9,8 +9,8 @@ global gnss_vel_acc
 nonlinear_error = 0.001;
 cross_axis_error = 0.02; 
 imu_acc = sqrt(nonlinear_error^2 + cross_axis_error^2);
-gnss_accuracy = 2.5;
-gnss_vel_acc  = 0.05;
+gnss_accuracy = 1.0;
+gnss_vel_acc  = 0.25;
 
 tf = 60;
 delta_t = 0.1;
@@ -23,6 +23,9 @@ gps_data = table2array(readtable('px4_sensor_gps_0.csv'));
 
 times_imu = imu_data(:,1) ./ 1e6;
 times_gps = gps_data(:,1) ./ 1e6;
+
+delta_t_gps = gps_data(2,1) - gps_data(1,1);
+delta_t_gps = delta_t_gps / 1e6;
 
 % new_ground_truth = zeros(size(times_imu,1),size(ground_truth_data,2));
 % for i = 1:size(times_imu,1)
@@ -45,18 +48,23 @@ long = new_ground_truth(:,3);
 alt = new_ground_truth(:,4);
 [x,y,z] = latToX(lat, long, alt);
 
+figure;
+hold on;
+plot3(lat,long,alt);
+
 true_pos = [x,y,z];
 
 lat = gps_data(:,3);
 long = gps_data(:,4);
 alt = gps_data(:,5);
 [x,y,z] = latToX(lat, long, alt);
+plot3(lat,long,alt);
 
 gps_pos = [x,y,z];
 gps_vel = gps_data(:,18:20);
 
-gps_pos = gps_pos + randn(size(gps_pos,1),3) .* gnss_accuracy;
-gps_vel = gps_vel + randn(size(gps_vel,1),3) .* gnss_vel_acc;
+gps_pos = gps_pos + normrnd(0, gnss_accuracy, [size(gps_pos,1), 3]);
+gps_vel = gps_vel + normrnd(0, gnss_vel_acc, [size(gps_vel,1), 3]);
 
 a = imu_data(:,7:9);
 r = new_ground_truth(:,8);
@@ -76,17 +84,17 @@ true_pos_original = [x,y,z];
 
 
 
-figure;
-hold on;
-% plot3(true_pos_original(:,1), true_pos_original(:,2), true_pos_original(:,3));
-plot3(true_pos(:,1), true_pos(:,2), true_pos(:,3));
-plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
-view(3);
+% figure;
+% hold on;
+% % plot3(true_pos_original(:,1), true_pos_original(:,2), true_pos_original(:,3));
+% plot3(true_pos(:,1), true_pos(:,2), true_pos(:,3));
+% plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
+% view(3);
 
 u = [a1, a2, a3];
 
-P0 = diag([gnss_accuracy^2, gnss_accuracy^2, gnss_accuracy^2, gnss_vel_acc^2, gnss_vel_acc^2, gnss_vel_acc^2]);
-R = P0;
+P0 = diag([gnss_accuracy^2, gnss_accuracy^2, 2^2, gnss_vel_acc^2, gnss_vel_acc^2, gnss_vel_acc^2]);
+R = 0.0001.*P0;
 % Q = diag([gnss_vel_acc^2, gnss_vel_acc^2, gnss_vel_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
 Q = diag([imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
 
@@ -101,10 +109,20 @@ P_hat(:,:,1) = P0;
 % Run EKF
 gps_index = 1;
 for i = 2:size(times_imu,1)
+
+    if norm(u(i,:)) >= 4*9.81
+        P = 0.000001 .* P0;
+        % Q = 0.00000001.*diag([imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
+    else
+        % Q = diag([imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2, imu_acc^2]);
+        P = P0;
+    end
     delta_t = times_imu(i) - times_imu(i-1);
     [mu_bar, P_bar] = ekf_predict(mu_hat(i-1,:), u(i,:), P_hat(:,:,i-1), Q, delta_t);
     
     if gps_index <= 47 && times_gps(gps_index) <= times_imu(i)
+        sigma = 0.5*delta_t_gps^2*norm(u(i,:));
+        gps_pos(gps_index,:) = gps_pos(gps_index,:) + normrnd(0,sigma,[1,3]);
         [mu_hat(i,:), P_hat(:,:,i)] = ekf_update(mu_bar, [gps_pos(gps_index,:), gps_vel(gps_index,:)], P_bar, R);
         gps_index = gps_index + 1;
     else
@@ -124,6 +142,49 @@ plot3(true_pos(:,1), true_pos(:,2), true_pos(:,3));
 plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
 plot3(mu_hat(:,1), mu_hat(:,2), mu_hat(:,3), '.', 'Color', 'g');
 view(3);
+grid on;
+xlabel('N [m]');
+ylabel('E [m]');
+zlabel('D [m]');
+title('Plot from simulation data', 'FontSize',20);
+legend('Ground truth', 'GPS data', 'Kalman filter estimation','FontSize',15);
+
+figure;
+subplot(3,1,1);
+hold on;
+plot(new_ground_truth(:,1),true_pos(:,1));
+plot(times_gps, gps_pos(:,1), '.');
+plot(times_imu, mu_hat(:,1));
+xlabel('Time [s]');
+ylabel('N [m]');
+legend('Ground truth', 'GPS data', 'Kalman filter estimation');
+title('N vs. time plot');
+grid on;
+
+subplot(3,1,2);
+hold on;
+plot(new_ground_truth(:,1),true_pos(:,2));
+plot(times_gps, gps_pos(:,2), '.');
+plot(times_imu, mu_hat(:,2));
+xlabel('Time [s]');
+ylabel('E [m]');
+legend('Ground truth', 'GPS data', 'Kalman filter estimation');
+title('E vs. time plot');
+grid on;
+
+subplot(3,1,3);
+hold on;
+plot(new_ground_truth(:,1),true_pos(:,3));
+plot(times_gps, gps_pos(:,3), '.');
+plot(times_imu, mu_hat(:,3));
+xlabel('Time [s]');
+ylabel('N [m]');
+legend('Ground truth', 'GPS data', 'Kalman filter estimation');
+title('D vs. time plot');
+grid on;
+
+
+
 
 
 % Error calculation
@@ -134,7 +195,10 @@ for i = 1:size(times_imu,1)
 end
 
 for i = 1:size(times_gps,1)
-    val = val + sqrt( (true_pos(i,1) - gps_pos(i,1))^2 + (true_pos(i,2) - gps_pos(i,2))^2 + (true_pos(i,3) - gps_pos(i,3))^2 );
+    index = find(new_ground_truth == times_gps(i));
+    if ~isempty(index)
+        val = val + sqrt( (true_pos(index,1) - gps_pos(i,1))^2 + (true_pos(index,2) - gps_pos(i,2))^2 + (true_pos(index,3) - gps_pos(i,3))^2 );
+    end
 end
 
 fprintf('GPS mean error: %.2f\n', val/(size(times_gps,1)));
@@ -217,7 +281,7 @@ function [n,e,d] = latToX(lat,long,alt)
 
     lat0 = lat(1);
     long0 = long(1);
-    alt0 = alt(1);
+    % alt0 = alt(1);
 
     
     n = -sin(lat0.*pi./180) .* cos(long0.*pi./180) .* x - sin(lat0.*pi./180) .* sin(long0.*pi./180) .* y + cos(lat0.*pi./180) .* z;

@@ -57,6 +57,12 @@ plot3(true_pos(:,1), true_pos(:,2), true_pos(:,3));
 plot3(gps_pos(:,1), gps_pos(:,2), gps_pos(:,3), '.');
 plot3(mu_hat(:,1), mu_hat(:,2), mu_hat(:,3), '.', 'Color', 'g');
 view(3);
+grid on;
+xlabel('N [m]');
+ylabel('E [m]');
+zlabel('D [m]');
+title('Validation for high linear acceleration', 'FontSize',20);
+legend('Ground truth', 'GPS data', 'Kalman filter estimation','FontSize',15);
 
 
 % Error calculation
